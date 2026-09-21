@@ -12,6 +12,7 @@ type EvenHubGeometry struct {
 // EvenHubTextStyle contains the verified text-container presentation fields.
 type EvenHubTextStyle struct {
 	BorderWidth, BorderColor, BorderRadius, PaddingLength int
+	ListItemWidth                                         int
 }
 
 // EvenHubImage describes one bitmap container on a native page.
@@ -50,6 +51,76 @@ func BuildEvenHubRebuildStyledList(name string, rows []string, magic int, geomet
 	}
 	rebuild := protoUint(1, 1)
 	rebuild = append(rebuild, protoMessage(2, object)...)
+	payload := protoUint(1, EvenHubCommandRebuildPage)
+	payload = append(payload, protoUint(2, magic)...)
+	return append(payload, protoMessage(7, rebuild)...), nil
+}
+
+// BuildEvenHubCreateListImages creates one interactive list and one or more
+// image containers. Image pixels are sent separately with Cmd=3.
+func BuildEvenHubCreateListImages(listName string, rows []string, geometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
+	list, imageObjects, err := evenHubListImageObjects(listName, rows, geometry, style, images)
+	if err != nil {
+		return nil, err
+	}
+	create := protoUint(1, 1+len(images))
+	create = append(create, protoMessage(2, list)...)
+	for _, imageObject := range imageObjects {
+		create = append(create, protoMessage(4, imageObject)...)
+	}
+	create = append(create, protoUint(5, 10000)...)
+	payload := protoUint(2, magic)
+	return append(payload, protoMessage(3, create)...), nil
+}
+
+// BuildEvenHubRebuildListImages replaces the active page with an interactive
+// list and image containers without emitting a system-exit event.
+func BuildEvenHubRebuildListImages(listName string, rows []string, geometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
+	list, imageObjects, err := evenHubListImageObjects(listName, rows, geometry, style, images)
+	if err != nil {
+		return nil, err
+	}
+	rebuild := protoUint(1, 1+len(images))
+	rebuild = append(rebuild, protoMessage(2, list)...)
+	for _, imageObject := range imageObjects {
+		rebuild = append(rebuild, protoMessage(4, imageObject)...)
+	}
+	payload := protoUint(1, EvenHubCommandRebuildPage)
+	payload = append(payload, protoUint(2, magic)...)
+	return append(payload, protoMessage(7, rebuild)...), nil
+}
+
+// BuildEvenHubCreateListTextImages creates an interactive list, a secondary
+// text panel and one or more image containers on the same page.
+func BuildEvenHubCreateListTextImages(listName string, rows []string, listGeometry EvenHubGeometry, listStyle EvenHubTextStyle, textName, content string, textGeometry EvenHubGeometry, textStyle EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
+	list, text, imageObjects, err := evenHubListTextImageObjects(listName, rows, listGeometry, listStyle, textName, content, textGeometry, textStyle, images)
+	if err != nil {
+		return nil, err
+	}
+	create := protoUint(1, 2+len(images))
+	create = append(create, protoMessage(2, list)...)
+	create = append(create, protoMessage(3, text)...)
+	for _, imageObject := range imageObjects {
+		create = append(create, protoMessage(4, imageObject)...)
+	}
+	create = append(create, protoUint(5, 10000)...)
+	payload := protoUint(2, magic)
+	return append(payload, protoMessage(3, create)...), nil
+}
+
+// BuildEvenHubRebuildListTextImages replaces the active page with a list,
+// secondary text panel and image containers without emitting system-exit.
+func BuildEvenHubRebuildListTextImages(listName string, rows []string, listGeometry EvenHubGeometry, listStyle EvenHubTextStyle, textName, content string, textGeometry EvenHubGeometry, textStyle EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
+	list, text, imageObjects, err := evenHubListTextImageObjects(listName, rows, listGeometry, listStyle, textName, content, textGeometry, textStyle, images)
+	if err != nil {
+		return nil, err
+	}
+	rebuild := protoUint(1, 2+len(images))
+	rebuild = append(rebuild, protoMessage(2, list)...)
+	rebuild = append(rebuild, protoMessage(3, text)...)
+	for _, imageObject := range imageObjects {
+		rebuild = append(rebuild, protoMessage(4, imageObject)...)
+	}
 	payload := protoUint(1, EvenHubCommandRebuildPage)
 	payload = append(payload, protoUint(2, magic)...)
 	return append(payload, protoMessage(7, rebuild)...), nil
@@ -155,16 +226,21 @@ func evenHubTextImageObjects(textName, content string, textGeometry EvenHubGeome
 	if err != nil {
 		return nil, nil, err
 	}
+	objects, err := evenHubImageObjects(images)
+	return text, objects, err
+}
+
+func evenHubImageObjects(images []EvenHubImage) ([][]byte, error) {
 	if len(images) == 0 || len(images) > 4 {
-		return nil, nil, fmt.Errorf("invalid EvenHub image container count: %d", len(images))
+		return nil, fmt.Errorf("invalid EvenHub image container count: %d", len(images))
 	}
 	objects := make([][]byte, 0, len(images))
 	for _, image := range images {
 		if err := validateEvenHubName(image.Name); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if image.ID < 1 || image.Width < 1 || image.Height < 1 {
-			return nil, nil, fmt.Errorf("invalid EvenHub image container: %+v", image)
+			return nil, fmt.Errorf("invalid EvenHub image container: %+v", image)
 		}
 		object := protoUint(1, image.X)
 		object = append(object, protoUint(2, image.Y)...)
@@ -174,7 +250,29 @@ func evenHubTextImageObjects(textName, content string, textGeometry EvenHubGeome
 		object = append(object, protoString(6, image.Name)...)
 		objects = append(objects, object)
 	}
-	return text, objects, nil
+	return objects, nil
+}
+
+func evenHubListImageObjects(listName string, rows []string, geometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage) ([]byte, [][]byte, error) {
+	list, err := evenHubListObject(1, listName, rows, true, true, geometry, style)
+	if err != nil {
+		return nil, nil, err
+	}
+	objects, err := evenHubImageObjects(images)
+	return list, objects, err
+}
+
+func evenHubListTextImageObjects(listName string, rows []string, listGeometry EvenHubGeometry, listStyle EvenHubTextStyle, textName, content string, textGeometry EvenHubGeometry, textStyle EvenHubTextStyle, images []EvenHubImage) ([]byte, []byte, [][]byte, error) {
+	list, err := evenHubListObject(1, listName, rows, true, true, listGeometry, listStyle)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	text, err := evenHubTextObject(3, textName, content, false, textGeometry, textStyle)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	objects, err := evenHubImageObjects(images)
+	return list, text, objects, err
 }
 
 // BuildEvenHubImageFragment builds one Cmd=3 ImageRawData message.
@@ -209,8 +307,14 @@ func evenHubListObject(id int, name string, rows []string, capture, selectBorder
 		return nil, err
 	}
 	itemWidth := geometry.Width - 2*(style.BorderWidth+style.PaddingLength)
+	if style.ListItemWidth > 0 {
+		itemWidth = style.ListItemWidth
+	}
 	if itemWidth <= 0 {
 		return nil, fmt.Errorf("invalid EvenHub list inner width: %d", itemWidth)
+	}
+	if itemWidth > geometry.Width-2*(style.BorderWidth+style.PaddingLength) {
+		return nil, fmt.Errorf("EvenHub list item width %d exceeds container inner width", itemWidth)
 	}
 	items := protoUint(1, len(rows))
 	items = append(items, protoUint(2, itemWidth)...)

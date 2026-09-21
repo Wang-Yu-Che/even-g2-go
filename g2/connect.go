@@ -20,7 +20,7 @@ type ConnectOptions struct {
 // Connect scans, connects both arms, subscribes to notifications, and authenticates.
 func Connect(ctx context.Context, options ConnectOptions) (*Client, error) {
 	transport := ble.NewTransport()
-	devices, err := scanDevices(ctx, transport, ScanOptions{Timeout: options.ScanTimeout})
+	devices, err := scanDevices(ctx, transport, ScanOptions{Timeout: options.ScanTimeout, StopAfterPair: true})
 	if err != nil {
 		_ = transport.Close()
 		return nil, err

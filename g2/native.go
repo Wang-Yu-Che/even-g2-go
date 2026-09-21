@@ -18,6 +18,7 @@ type nativeShape int
 type TextStyle struct {
 	X, Y, Width, Height                                   int
 	BorderWidth, BorderColor, BorderRadius, PaddingLength int
+	ListItemWidth                                         int
 }
 
 // StatusIcon is a small 4-bit BMP rendered beside native text.
@@ -51,7 +52,7 @@ func (c *Client) DisplayListWithStyle(ctx context.Context, name string, rows []s
 	magic := c.nextEvenHubMagic()
 	payload, err := protocol.BuildEvenHubRebuildStyledList(name, rows, magic,
 		protocol.EvenHubGeometry{X: style.X, Y: style.Y, Width: style.Width, Height: style.Height},
-		protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength})
+		protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength, ListItemWidth: style.ListItemWidth})
 	if err != nil {
 		return err
 	}
@@ -60,6 +61,165 @@ func (c *Client) DisplayListWithStyle(ctx context.Context, name string, rows []s
 	}
 	c.nativeShape = nativeShapeList
 	c.startHeartbeat(ctx)
+	return nil
+}
+
+// DisplayListWithIcon creates an interactive list beside an independently
+// rendered bitmap container.
+func (c *Client) DisplayListWithIcon(ctx context.Context, name string, rows []string, style TextStyle, icon StatusIcon) error {
+	return c.DisplayListWithIcons(ctx, name, rows, style, []StatusIcon{icon})
+}
+
+// DisplayListWithIcons creates an interactive list beside multiple bitmap
+// containers. The last icon remains available to UpdateStatusIcon.
+func (c *Client) DisplayListWithIcons(ctx context.Context, name string, rows []string, style TextStyle, icons []StatusIcon) error {
+	if len(icons) == 0 {
+		return errors.New("at least one native icon is required")
+	}
+	c.imageMu.Lock()
+	defer c.imageMu.Unlock()
+	c.nativeMu.Lock()
+	defer c.nativeMu.Unlock()
+	if c.Left.State() != Ready || c.Right.State() != Ready {
+		return ble.ErrDisconnected
+	}
+	c.stopDisplayRefresh()
+	c.stopHeartbeat()
+	defer c.startHeartbeat(ctx)
+
+	geometry := protocol.EvenHubGeometry{X: style.X, Y: style.Y, Width: style.Width, Height: style.Height}
+	listStyle := protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength, ListItemWidth: style.ListItemWidth}
+	images := make([]protocol.EvenHubImage, 0, len(icons))
+	for _, icon := range icons {
+		images = append(images, protocol.EvenHubImage{ID: icon.ID, Name: icon.Name, X: icon.X, Y: icon.Y, Width: icon.Width, Height: icon.Height, BMP: icon.BMP})
+	}
+	warmup := false
+	if c.nativeCreated {
+		magic := c.nextEvenHubMagic()
+		payload, err := protocol.BuildEvenHubRebuildListImages(name, rows, geometry, listStyle, images, magic)
+		if err != nil {
+			return err
+		}
+		if err := c.sendNativeCommand(ctx, payload, magic); err != nil {
+			return err
+		}
+	} else {
+		c.logPacket("TX", ble.Right, protocol.EvenHubPrelude)
+		if err := c.transport.Write(ctx, ble.Right, protocol.EvenHubPrelude); err != nil {
+			return err
+		}
+		if err := sleepContext(ctx, c.nativePreludeDelay); err != nil {
+			return err
+		}
+		payload, err := protocol.BuildEvenHubCreateListImages(name, rows, geometry, listStyle, images, 201)
+		if err != nil {
+			return err
+		}
+		response, err := c.sendEvenHubAck(ctx, payload, 201, c.evenHubAckTimeout)
+		if err != nil {
+			return err
+		}
+		if response.Result != nil && *response.Result%2 != 0 {
+			return fmt.Errorf("%w: create result=%d", ErrEvenHubRejected, *response.Result)
+		}
+		if err := sleepContext(ctx, c.nativeCreateDelay); err != nil {
+			return err
+		}
+		warmup = true
+	}
+	c.nativeCreated = true
+	c.nativeShape = nativeShapeList
+	updateIcon := icons[len(icons)-1]
+	c.nativeIconID, c.nativeIconName = updateIcon.ID, updateIcon.Name
+	c.evenHubMu.Lock()
+	c.evenHubActive = true
+	c.evenHubMu.Unlock()
+	for index, icon := range icons {
+		if err := c.sendNativeIcon(ctx, icon, warmup && index == 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DisplayListWithInfoAndIcon shows an interactive list with a compact native
+// text panel and an independently rendered bitmap container.
+func (c *Client) DisplayListWithInfoAndIcon(ctx context.Context, name string, rows []string, style TextStyle, infoName, info string, infoStyle TextStyle, icon StatusIcon) error {
+	return c.DisplayListWithInfoAndIcons(ctx, name, rows, style, infoName, info, infoStyle, []StatusIcon{icon})
+}
+
+// DisplayListWithInfoAndIcons shows an interactive list with a compact native
+// text panel and multiple independently rendered bitmap containers. The last
+// icon remains available to UpdateStatusIcon.
+func (c *Client) DisplayListWithInfoAndIcons(ctx context.Context, name string, rows []string, style TextStyle, infoName, info string, infoStyle TextStyle, icons []StatusIcon) error {
+	if len(icons) == 0 {
+		return errors.New("at least one native icon is required")
+	}
+	c.imageMu.Lock()
+	defer c.imageMu.Unlock()
+	c.nativeMu.Lock()
+	defer c.nativeMu.Unlock()
+	if c.Left.State() != Ready || c.Right.State() != Ready {
+		return ble.ErrDisconnected
+	}
+	c.stopDisplayRefresh()
+	c.stopHeartbeat()
+	defer c.startHeartbeat(ctx)
+
+	geometry := protocol.EvenHubGeometry{X: style.X, Y: style.Y, Width: style.Width, Height: style.Height}
+	listStyle := protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength, ListItemWidth: style.ListItemWidth}
+	infoGeometry := protocol.EvenHubGeometry{X: infoStyle.X, Y: infoStyle.Y, Width: infoStyle.Width, Height: infoStyle.Height}
+	infoTextStyle := protocol.EvenHubTextStyle{BorderWidth: infoStyle.BorderWidth, BorderColor: infoStyle.BorderColor, BorderRadius: infoStyle.BorderRadius, PaddingLength: infoStyle.PaddingLength}
+	images := make([]protocol.EvenHubImage, 0, len(icons))
+	for _, icon := range icons {
+		images = append(images, protocol.EvenHubImage{ID: icon.ID, Name: icon.Name, X: icon.X, Y: icon.Y, Width: icon.Width, Height: icon.Height, BMP: icon.BMP})
+	}
+	warmup := false
+	if c.nativeCreated {
+		magic := c.nextEvenHubMagic()
+		payload, err := protocol.BuildEvenHubRebuildListTextImages(name, rows, geometry, listStyle, infoName, info, infoGeometry, infoTextStyle, images, magic)
+		if err != nil {
+			return err
+		}
+		if err := c.sendNativeCommand(ctx, payload, magic); err != nil {
+			return err
+		}
+	} else {
+		c.logPacket("TX", ble.Right, protocol.EvenHubPrelude)
+		if err := c.transport.Write(ctx, ble.Right, protocol.EvenHubPrelude); err != nil {
+			return err
+		}
+		if err := sleepContext(ctx, c.nativePreludeDelay); err != nil {
+			return err
+		}
+		payload, err := protocol.BuildEvenHubCreateListTextImages(name, rows, geometry, listStyle, infoName, info, infoGeometry, infoTextStyle, images, 201)
+		if err != nil {
+			return err
+		}
+		response, err := c.sendEvenHubAck(ctx, payload, 201, c.evenHubAckTimeout)
+		if err != nil {
+			return err
+		}
+		if response.Result != nil && *response.Result%2 != 0 {
+			return fmt.Errorf("%w: create result=%d", ErrEvenHubRejected, *response.Result)
+		}
+		if err := sleepContext(ctx, c.nativeCreateDelay); err != nil {
+			return err
+		}
+		warmup = true
+	}
+	c.nativeCreated = true
+	c.nativeShape = nativeShapeList
+	updateIcon := icons[len(icons)-1]
+	c.nativeIconID, c.nativeIconName = updateIcon.ID, updateIcon.Name
+	c.evenHubMu.Lock()
+	c.evenHubActive = true
+	c.evenHubMu.Unlock()
+	for index, icon := range icons {
+		if err := c.sendNativeIcon(ctx, icon, warmup && index == 0); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -84,7 +244,7 @@ func (c *Client) createListLocked(ctx context.Context, name string, rows []strin
 	}
 	payload, err := protocol.BuildEvenHubCreateStyledList(name, rows, 201,
 		protocol.EvenHubGeometry{X: style.X, Y: style.Y, Width: style.Width, Height: style.Height},
-		protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength})
+		protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength, ListItemWidth: style.ListItemWidth})
 	if err != nil {
 		return err
 	}

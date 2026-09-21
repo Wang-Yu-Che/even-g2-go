@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestBuildEvenHubListImagesIncludesBothContainers(t *testing.T) {
+	payload, err := BuildEvenHubRebuildListImages("sessions", []string{"one", "two"},
+		EvenHubGeometry{X: 20, Y: 14, Width: 536, Height: 260},
+		EvenHubTextStyle{BorderWidth: 1, PaddingLength: 12, ListItemWidth: 400},
+		[]EvenHubImage{{ID: 2, Name: "list-buddy", X: 448, Y: 96, Width: 80, Height: 96}}, 7)
+	if err != nil {
+		t.Fatalf("BuildEvenHubRebuildListImages() error = %v", err)
+	}
+	for _, value := range [][]byte{[]byte("sessions"), []byte("one"), []byte("two"), []byte("list-buddy")} {
+		if !bytes.Contains(payload, value) {
+			t.Fatalf("payload does not contain %q: % X", value, payload)
+		}
+	}
+}
+
+func TestBuildEvenHubListTextImagesIncludesAllContainers(t *testing.T) {
+	payload, err := BuildEvenHubCreateListTextImages("sessions", []string{"one"},
+		EvenHubGeometry{X: 20, Y: 14, Width: 536, Height: 260},
+		EvenHubTextStyle{ListItemWidth: 400}, "list-info", "18:42\n电量 85%",
+		EvenHubGeometry{X: 445, Y: 38, Width: 98, Height: 54}, EvenHubTextStyle{},
+		[]EvenHubImage{{ID: 2, Name: "list-buddy", X: 455, Y: 165, Width: 88, Height: 96}}, 201)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range [][]byte{[]byte("sessions"), []byte("list-info"), []byte("18:42"), []byte("list-buddy")} {
+		if !bytes.Contains(payload, value) {
+			t.Fatalf("payload does not contain %q: % X", value, payload)
+		}
+	}
+	// Create field 1 reports three total containers: list, text and image.
+	if len(payload) < 7 || !bytes.Equal(payload[5:7], []byte{0x08, 0x03}) {
+		t.Fatalf("payload does not contain a three-container create: % X", payload)
+	}
+}
+
 func TestBuildEvenHubNativeGoldens(t *testing.T) {
 	tests := []struct {
 		name string
@@ -55,6 +90,18 @@ func TestBuildEvenHubRebuildStyledTextRejectsInvalidStyle(t *testing.T) {
 	_, err := BuildEvenHubRebuildStyledText("notice", "hello", 9, EvenHubFullLens, EvenHubTextStyle{BorderWidth: 6})
 	if err == nil {
 		t.Fatal("expected invalid border width to fail")
+	}
+}
+
+func TestBuildEvenHubStyledListUsesExplicitItemWidth(t *testing.T) {
+	payload, err := BuildEvenHubRebuildStyledList("sessions", []string{"one"}, 9,
+		EvenHubGeometry{X: 20, Y: 14, Width: 536, Height: 260},
+		EvenHubTextStyle{BorderWidth: 1, PaddingLength: 12, ListItemWidth: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(payload, []byte{0x10, 0x90, 0x03}) {
+		t.Fatalf("payload % X does not contain list item width 400", payload)
 	}
 }
 

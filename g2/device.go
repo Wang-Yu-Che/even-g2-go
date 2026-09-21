@@ -24,7 +24,8 @@ type Device struct {
 
 // ScanOptions configures device discovery.
 type ScanOptions struct {
-	Timeout time.Duration
+	Timeout       time.Duration
+	StopAfterPair bool
 }
 
 // ScanDevices discovers complete G2 pairs in stable ID order.
@@ -74,7 +75,11 @@ func scanArms(ctx context.Context, transport ble.Transport, options ScanOptions)
 	err := transport.Scan(scanCtx, func(result ble.ScanResult) {
 		mu.Lock()
 		results[result.Arm][result.Address] = result
+		pairFound := options.StopAfterPair && len(results[ble.Left]) > 0 && len(results[ble.Right]) > 0
 		mu.Unlock()
+		if pairFound {
+			cancel()
+		}
 	})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return nil, err
