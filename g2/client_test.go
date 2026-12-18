@@ -253,3 +253,25 @@ func (t *recordingTransport) isClosed() bool {
 	defer t.mu.Unlock()
 	return t.closed
 }
+
+func TestHeartbeatBufferTimeoutKeepsConnection(t *testing.T) {
+	transport := &recordingTransport{writeErr: ble.ErrWriteBufferTimeout}
+	client := testClient(transport)
+	client.heartbeatInterval = time.Millisecond
+	client.setState(Ready)
+	client.startHeartbeat(t.Context())
+	defer client.stopHeartbeat()
+
+	select {
+	case <-client.Errors():
+	case <-time.After(time.Second):
+		t.Fatal("expected heartbeat buffer timeout")
+	}
+	transport.mu.Lock()
+	transport.writeErr = nil
+	transport.mu.Unlock()
+	waitForWrites(t, transport, 2)
+	if transport.isClosed() || !client.Status().Ready {
+		t.Fatal("transient buffer timeout closed the connection")
+	}
+}

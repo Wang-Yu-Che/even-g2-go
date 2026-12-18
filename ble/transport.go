@@ -10,6 +10,7 @@ var (
 	ErrRightArmNotFound       = errors.New("right arm not found")
 	ErrServiceNotFound        = errors.New("G2 service not found")
 	ErrCharacteristicNotFound = errors.New("G2 characteristic not found")
+	ErrWriteBufferTimeout     = errors.New("BLE write buffer timed out")
 	ErrDisconnected           = errors.New("G2 arm disconnected")
 )
 

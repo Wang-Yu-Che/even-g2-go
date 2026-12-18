@@ -19,6 +19,8 @@ type TextStyle struct {
 	X, Y, Width, Height                                   int
 	BorderWidth, BorderColor, BorderRadius, PaddingLength int
 	ListItemWidth                                         int
+	// EventCaptureName gives mixed text/image pages a separate blank input container.
+	EventCaptureName string
 }
 
 // StatusIcon is a small 4-bit BMP rendered beside native text.
@@ -60,6 +62,7 @@ func (c *Client) DisplayListWithStyle(ctx context.Context, name string, rows []s
 		return err
 	}
 	c.nativeShape = nativeShapeList
+	c.nativeIcons = nil
 	c.startHeartbeat(ctx)
 	return nil
 }
@@ -71,7 +74,7 @@ func (c *Client) DisplayListWithIcon(ctx context.Context, name string, rows []st
 }
 
 // DisplayListWithIcons creates an interactive list beside multiple bitmap
-// containers. The last icon remains available to UpdateStatusIcon.
+// containers. Each icon remains available to UpdateStatusIcon.
 func (c *Client) DisplayListWithIcons(ctx context.Context, name string, rows []string, style TextStyle, icons []StatusIcon) error {
 	if len(icons) == 0 {
 		return errors.New("at least one native icon is required")
@@ -129,8 +132,7 @@ func (c *Client) DisplayListWithIcons(ctx context.Context, name string, rows []s
 	}
 	c.nativeCreated = true
 	c.nativeShape = nativeShapeList
-	updateIcon := icons[len(icons)-1]
-	c.nativeIconID, c.nativeIconName = updateIcon.ID, updateIcon.Name
+	c.setNativeIcons(icons)
 	c.evenHubMu.Lock()
 	c.evenHubActive = true
 	c.evenHubMu.Unlock()
@@ -149,7 +151,7 @@ func (c *Client) DisplayListWithInfoAndIcon(ctx context.Context, name string, ro
 }
 
 // DisplayListWithInfoAndIcons shows an interactive list with a compact native
-// text panel and multiple independently rendered bitmap containers. The last
+// text panel and multiple independently rendered bitmap containers. Each
 // icon remains available to UpdateStatusIcon.
 func (c *Client) DisplayListWithInfoAndIcons(ctx context.Context, name string, rows []string, style TextStyle, infoName, info string, infoStyle TextStyle, icons []StatusIcon) error {
 	if len(icons) == 0 {
@@ -210,8 +212,7 @@ func (c *Client) DisplayListWithInfoAndIcons(ctx context.Context, name string, r
 	}
 	c.nativeCreated = true
 	c.nativeShape = nativeShapeList
-	updateIcon := icons[len(icons)-1]
-	c.nativeIconID, c.nativeIconName = updateIcon.ID, updateIcon.Name
+	c.setNativeIcons(icons)
 	c.evenHubMu.Lock()
 	c.evenHubActive = true
 	c.evenHubMu.Unlock()
@@ -257,6 +258,7 @@ func (c *Client) createListLocked(ctx context.Context, name string, rows []strin
 	}
 	c.nativeCreated = true
 	c.nativeShape = nativeShapeList
+	c.nativeIcons = nil
 	c.evenHubMu.Lock()
 	c.evenHubActive = true
 	c.evenHubMu.Unlock()
@@ -289,6 +291,7 @@ func (c *Client) ShowTextWithStyle(ctx context.Context, name, content string, st
 		return err
 	}
 	c.nativeShape = nativeShapeText
+	c.nativeIcons = nil
 	c.startHeartbeat(ctx)
 	return nil
 }
@@ -301,8 +304,8 @@ func (c *Client) ShowTextWithIcon(ctx context.Context, name, content string, sty
 }
 
 // ShowTextWithIcons creates a native page with multiple static image
-// containers. The last icon remains available to UpdateStatusIcon.
-func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, style TextStyle, icons []StatusIcon) error {
+// containers. Each icon remains available to UpdateStatusIcon.
+func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, style TextStyle, icons []StatusIcon, extra ...protocol.EvenHubText) error {
 	if len(icons) == 0 {
 		return errors.New("at least one native icon is required")
 	}
@@ -321,11 +324,11 @@ func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, st
 		protocolIcons = append(protocolIcons, protocol.EvenHubImage{ID: icon.ID, Name: icon.Name, X: icon.X, Y: icon.Y, Width: icon.Width, Height: icon.Height, BMP: icon.BMP})
 	}
 	geometry := protocol.EvenHubGeometry{X: style.X, Y: style.Y, Width: style.Width, Height: style.Height}
-	textStyle := protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength}
+	textStyle := protocol.EvenHubTextStyle{BorderWidth: style.BorderWidth, BorderColor: style.BorderColor, BorderRadius: style.BorderRadius, PaddingLength: style.PaddingLength, EventCaptureName: style.EventCaptureName}
 	warmup := false
 	if c.nativeCreated {
 		magic := c.nextEvenHubMagic()
-		payload, err := protocol.BuildEvenHubRebuildTextImages(name, content, geometry, textStyle, protocolIcons, magic)
+		payload, err := protocol.BuildEvenHubRebuildTextImages(name, content, geometry, textStyle, protocolIcons, magic, extra...)
 		if err != nil {
 			return err
 		}
@@ -340,7 +343,7 @@ func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, st
 		if err := sleepContext(ctx, c.nativePreludeDelay); err != nil {
 			return err
 		}
-		payload, err := protocol.BuildEvenHubCreateTextImages(name, content, geometry, textStyle, protocolIcons, 201)
+		payload, err := protocol.BuildEvenHubCreateTextImages(name, content, geometry, textStyle, protocolIcons, 201, extra...)
 		if err != nil {
 			return err
 		}
@@ -358,8 +361,7 @@ func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, st
 	}
 	c.nativeCreated = true
 	c.nativeShape = nativeShapeText
-	updateIcon := icons[len(icons)-1]
-	c.nativeIconID, c.nativeIconName = updateIcon.ID, updateIcon.Name
+	c.setNativeIcons(icons)
 	c.evenHubMu.Lock()
 	c.evenHubActive = true
 	c.evenHubMu.Unlock()
@@ -377,10 +379,17 @@ func (c *Client) ShowTextWithIcons(ctx context.Context, name, content string, st
 func (c *Client) UpdateStatusIcon(ctx context.Context, icon StatusIcon) error {
 	c.imageMu.Lock()
 	defer c.imageMu.Unlock()
-	if !c.nativeCreated || c.nativeIconID != icon.ID || c.nativeIconName != icon.Name {
+	if !c.nativeCreated || icon.Name == "" || c.nativeIcons[icon.ID] != icon.Name {
 		return errors.New("native icon container is not active")
 	}
 	return c.sendNativeIcon(ctx, icon, false)
+}
+
+func (c *Client) setNativeIcons(icons []StatusIcon) {
+	c.nativeIcons = make(map[int]string, len(icons))
+	for _, icon := range icons {
+		c.nativeIcons[icon.ID] = icon.Name
+	}
 }
 
 func (c *Client) sendNativeIcon(ctx context.Context, icon StatusIcon, warmup bool) error {
@@ -389,24 +398,29 @@ func (c *Client) sendNativeIcon(ctx context.Context, icon StatusIcon, warmup boo
 		sends = 2
 	}
 	for range sends {
-		magic := c.nextEvenHubMagic()
-		payload, err := protocol.BuildEvenHubImageFragment(icon.ID, icon.Name, c.nextImageSession(), len(icon.BMP), 0, icon.BMP, magic)
-		if err != nil {
-			return err
-		}
-		response, err := c.sendEvenHubAck(ctx, payload, magic, 10*time.Second)
-		if err != nil {
-			return err
-		}
-		if response.Result == nil || *response.Result != 4 {
-			return ErrEvenHubRejected
+		session := c.nextImageSession()
+		for offset, index := 0, 0; offset < len(icon.BMP); index++ {
+			end := min(offset+imageDataChunk, len(icon.BMP))
+			magic := c.nextEvenHubMagic()
+			payload, err := protocol.BuildEvenHubImageFragment(icon.ID, icon.Name, session, len(icon.BMP), index, icon.BMP[offset:end], magic)
+			if err != nil {
+				return err
+			}
+			response, err := c.sendEvenHubAck(ctx, payload, magic, 10*time.Second)
+			if err != nil {
+				return fmt.Errorf("image %s fragment %d offset %d: %w", icon.Name, index, offset, err)
+			}
+			if response.Result == nil || (end == len(icon.BMP) && *response.Result != 4) {
+				return fmt.Errorf("%w: image %s fragment %d offset %d", ErrEvenHubRejected, icon.Name, index, offset)
+			}
+			offset = end
 		}
 	}
 	return nil
 }
 
 // UpdateText replaces text in place, or creates the text shape when necessary.
-func (c *Client) UpdateText(ctx context.Context, name, content string) error {
+func (c *Client) UpdateText(ctx context.Context, name, content string, containerID ...int) error {
 	c.nativeMu.Lock()
 	defer c.nativeMu.Unlock()
 	if err := c.prepareNative(ctx); err != nil {
@@ -416,7 +430,7 @@ func (c *Client) UpdateText(ctx context.Context, name, content string) error {
 		return c.showTextPrepared(ctx, name, content)
 	}
 	magic := c.nextEvenHubMagic()
-	payload, err := protocol.BuildEvenHubTextUpgrade(name, content, magic)
+	payload, err := protocol.BuildEvenHubTextUpgrade(name, content, magic, containerID...)
 	if err != nil {
 		return err
 	}
@@ -449,8 +463,7 @@ func (c *Client) ShutdownNative(ctx context.Context) error {
 	}
 	c.nativeCreated = false
 	c.nativeShape = nativeShapeNone
-	c.nativeIconID = 0
-	c.nativeIconName = ""
+	c.nativeIcons = nil
 	c.evenHubMu.Lock()
 	c.evenHubActive = false
 	c.evenHubMu.Unlock()
@@ -475,6 +488,7 @@ func (c *Client) showTextPrepared(ctx context.Context, name, content string) err
 		return err
 	}
 	c.nativeShape = nativeShapeText
+	c.nativeIcons = nil
 	c.startHeartbeat(ctx)
 	return nil
 }

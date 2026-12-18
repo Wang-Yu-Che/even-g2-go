@@ -67,8 +67,7 @@ type Client struct {
 	nativeMu           sync.Mutex
 	nativeCreated      bool
 	nativeShape        nativeShape
-	nativeIconID       int
-	nativeIconName     string
+	nativeIcons        map[int]string
 	nativePreludeDelay time.Duration
 	nativeCreateDelay  time.Duration
 	evenHubAckTimeout  time.Duration
@@ -300,7 +299,9 @@ func (c *Client) stopHeartbeat() {
 func (c *Client) heartbeatLoop(ctx context.Context) {
 	defer c.heartbeatWG.Done()
 	for {
-		if err := c.sendHeartbeat(ctx); err != nil {
+		if err := c.sendHeartbeat(ctx); errors.Is(err, ble.ErrWriteBufferTimeout) {
+			c.emitError(fmt.Errorf("heartbeat: %w", err))
+		} else if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				wrapped := fmt.Errorf("heartbeat: %w", err)
 				c.setState(Disconnected)

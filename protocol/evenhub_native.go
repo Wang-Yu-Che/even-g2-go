@@ -13,6 +13,7 @@ type EvenHubGeometry struct {
 type EvenHubTextStyle struct {
 	BorderWidth, BorderColor, BorderRadius, PaddingLength int
 	ListItemWidth                                         int
+	EventCaptureName                                      string
 }
 
 // EvenHubImage describes one bitmap container on a native page.
@@ -144,7 +145,7 @@ func BuildEvenHubRebuildStyledText(name, content string, magic int, geometry Eve
 	return append(payload, protoMessage(7, rebuild)...), nil
 }
 
-func BuildEvenHubTextUpgrade(name, content string, magic int) ([]byte, error) {
+func BuildEvenHubTextUpgrade(name, content string, magic int, containerID ...int) ([]byte, error) {
 	if err := validateEvenHubName(name); err != nil {
 		return nil, err
 	}
@@ -152,7 +153,11 @@ func BuildEvenHubTextUpgrade(name, content string, magic int) ([]byte, error) {
 		content = "·"
 	}
 	data := []byte(content)
-	upgrade := protoUint(1, 1)
+	id := 1
+	if len(containerID) > 0 {
+		id = containerID[0]
+	}
+	upgrade := protoUint(1, id)
 	upgrade = append(upgrade, protoString(2, name)...)
 	upgrade = append(upgrade, protoUint(4, len(data))...)
 	upgrade = append(upgrade, protoBytes(5, data)...)
@@ -189,13 +194,15 @@ func BuildEvenHubCreateTextImage(textName, content string, textGeometry EvenHubG
 
 // BuildEvenHubCreateTextImages creates one text container and multiple image
 // containers. Callers must send each image's pixels serially after creation.
-func BuildEvenHubCreateTextImages(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
-	text, imageObjects, err := evenHubTextImageObjects(textName, content, textGeometry, style, images)
+func BuildEvenHubCreateTextImages(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int, extra ...EvenHubText) ([]byte, error) {
+	texts, imageObjects, err := evenHubTextImageObjects(textName, content, textGeometry, style, images, extra...)
 	if err != nil {
 		return nil, err
 	}
-	create := protoUint(1, 1+len(images))
-	create = append(create, protoMessage(3, text)...)
+	create := protoUint(1, len(texts)+len(images))
+	for _, text := range texts {
+		create = append(create, protoMessage(3, text)...)
+	}
 	for _, imageObject := range imageObjects {
 		create = append(create, protoMessage(4, imageObject)...)
 	}
@@ -206,13 +213,15 @@ func BuildEvenHubCreateTextImages(textName, content string, textGeometry EvenHub
 
 // BuildEvenHubRebuildTextImages replaces the active page without emitting a
 // system-exit event. Image pixels are sent separately after the rebuild.
-func BuildEvenHubRebuildTextImages(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int) ([]byte, error) {
-	text, imageObjects, err := evenHubTextImageObjects(textName, content, textGeometry, style, images)
+func BuildEvenHubRebuildTextImages(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, magic int, extra ...EvenHubText) ([]byte, error) {
+	texts, imageObjects, err := evenHubTextImageObjects(textName, content, textGeometry, style, images, extra...)
 	if err != nil {
 		return nil, err
 	}
-	rebuild := protoUint(1, 1+len(images))
-	rebuild = append(rebuild, protoMessage(3, text)...)
+	rebuild := protoUint(1, len(texts)+len(images))
+	for _, text := range texts {
+		rebuild = append(rebuild, protoMessage(3, text)...)
+	}
 	for _, imageObject := range imageObjects {
 		rebuild = append(rebuild, protoMessage(4, imageObject)...)
 	}
@@ -221,13 +230,44 @@ func BuildEvenHubRebuildTextImages(textName, content string, textGeometry EvenHu
 	return append(payload, protoMessage(7, rebuild)...), nil
 }
 
-func evenHubTextImageObjects(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage) ([]byte, [][]byte, error) {
-	text, err := evenHubTextObject(1, textName, content, true, textGeometry, style)
+// EvenHubText describes a non-interactive text container.
+type EvenHubText struct {
+	ID            int
+	Name, Content string
+	Geometry      EvenHubGeometry
+	// TextColor is the optional native brightness level (0–4).
+	TextColor *int `json:"TextColor,omitempty"`
+}
+
+func evenHubTextImageObjects(textName, content string, textGeometry EvenHubGeometry, style EvenHubTextStyle, images []EvenHubImage, extra ...EvenHubText) ([][]byte, [][]byte, error) {
+	text, err := evenHubTextObject(1, textName, content, style.EventCaptureName == "", textGeometry, style)
 	if err != nil {
 		return nil, nil, err
 	}
+	texts := [][]byte{text}
+	if style.EventCaptureName != "" {
+		id := 2
+		for _, image := range images {
+			id = max(id, image.ID+1)
+		}
+		for _, item := range extra {
+			id = max(id, item.ID+1)
+		}
+		capture, err := evenHubTextObject(id, style.EventCaptureName, " ", true, EvenHubGeometry{Width: 576, Height: 288}, EvenHubTextStyle{})
+		if err != nil {
+			return nil, nil, err
+		}
+		texts = append([][]byte{capture}, texts...)
+	}
+	for _, item := range extra {
+		object, err := evenHubTextLayerObject(item)
+		if err != nil {
+			return nil, nil, err
+		}
+		texts = append(texts, object)
+	}
 	objects, err := evenHubImageObjects(images)
-	return text, objects, err
+	return texts, objects, err
 }
 
 func evenHubImageObjects(images []EvenHubImage) ([][]byte, error) {

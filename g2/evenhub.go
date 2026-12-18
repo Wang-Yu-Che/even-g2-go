@@ -324,7 +324,14 @@ func (c *Client) fireEvenHub(ctx context.Context, payload []byte, magic int, tim
 	frames, err := protocol.FrameEvenHub(sequence, protocol.EvenHubServiceID, protocol.EvenHubRequest, payload, c.evenHubChunkSize)
 	if err == nil {
 		c.evenHubWriteMu.Lock()
-		for _, frame := range frames {
+		// Let the controller drain between writes during an image burst.
+		imageFragment := len(payload) >= 2 && payload[0] == 0x08 && payload[1] == protocol.EvenHubCommandUpdateImage
+		for index, frame := range frames {
+			if imageFragment && index > 0 {
+				if err = sleepContext(ctx, 8*time.Millisecond); err != nil {
+					break
+				}
+			}
 			c.logPacket("TX", ble.Right, frame)
 			if err = c.transport.Write(ctx, ble.Right, frame); err != nil {
 				break

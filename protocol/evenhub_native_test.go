@@ -163,3 +163,40 @@ func TestBuildEvenHubRebuildTextImagesUsesRebuildCommand(t *testing.T) {
 		t.Fatalf("rebuild payload contains shutdown: % X", payload)
 	}
 }
+
+func TestMixedPageSeparatesTextFromInput(t *testing.T) {
+	texts, images, err := evenHubTextImageObjects("now-playing", "title",
+		EvenHubFullLens, EvenHubTextStyle{EventCaptureName: "media-input"},
+		[]EvenHubImage{{ID: 5, Name: "buttons", Width: 32, Height: 32}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 2 || len(images) != 1 {
+		t.Fatalf("got %d text and %d image containers", len(texts), len(images))
+	}
+	for i, want := range []struct {
+		id, capture int
+		name, text  string
+	}{{6, 1, "media-input", " "}, {1, 0, "now-playing", "title"}} {
+		var id, capture int
+		var name, text string
+		if err := walkProto(texts[i], func(field, wire int, value uint64, data []byte) error {
+			switch field {
+			case 9:
+				id = int(value)
+			case 10:
+				name = string(data)
+			case 11:
+				capture = int(value)
+			case 12:
+				text = string(data)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if id != want.id || capture != want.capture || name != want.name || text != want.text {
+			t.Fatalf("container %d: id=%d capture=%d name=%q content=%q", i, id, capture, name, text)
+		}
+	}
+}

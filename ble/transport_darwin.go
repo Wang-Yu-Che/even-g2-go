@@ -235,6 +235,9 @@ func (t *DarwinTransport) Write(ctx context.Context, arm Arm, data []byte) error
 	}
 	written, err := connection.write.WriteWithoutResponse(data)
 	if err != nil {
+		if err.Error() == "bluetooth: write without response timed out waiting for buffer space" {
+			return fmt.Errorf("write %s arm: %w: %w", arm, ErrWriteBufferTimeout, err)
+		}
 		return fmt.Errorf("write %s arm: %w", arm, err)
 	}
 	if written != len(data) {

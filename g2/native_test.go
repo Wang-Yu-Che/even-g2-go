@@ -46,8 +46,8 @@ func TestShowTextWithIconsRebuildsWithoutShutdown(t *testing.T) {
 	if err := client.ShowTextWithIcons(t.Context(), "status", "running", TextStyle{Width: 576, Height: 288}, icons); err != nil {
 		t.Fatalf("ShowTextWithIcons() error = %v", err)
 	}
-	if client.nativeIconID != 3 || client.nativeIconName != "state" {
-		t.Fatalf("update icon = %d/%q", client.nativeIconID, client.nativeIconName)
+	if client.nativeIcons[3] != "state" {
+		t.Fatalf("update icons = %v", client.nativeIcons)
 	}
 }
 
@@ -66,6 +66,47 @@ func TestShowTextWithIconsRestartsHeartbeatAfterFailure(t *testing.T) {
 	}
 	waitForClosed(t, transport)
 	client.stopHeartbeat()
+}
+
+func TestNativeIconSplitsLargeBitmapIntoImageFragments(t *testing.T) {
+	transport := &recordingTransport{}
+	client := testClient(transport)
+	messageCount := 0
+	magicBySequence := map[byte]byte{}
+	transport.writeHook = func(arm ble.Arm, frame []byte) {
+		if arm != ble.Right || len(frame) < 12 || frame[6] != protocol.EvenHubServiceID {
+			return
+		}
+		if frame[5] == 1 {
+			payload := frame[8:]
+			if len(payload) < 4 || payload[0] != 0x08 || payload[1] != 0x03 || payload[2] != 0x10 {
+				return
+			}
+			messageCount++
+			magicBySequence[frame[2]] = payload[3]
+		}
+		if frame[5] != frame[4] {
+			return
+		}
+		magic, found := magicBySequence[frame[2]]
+		if !found {
+			return
+		}
+		result := byte(2)
+		if messageCount == 3 {
+			result = 4
+		}
+		ack := []byte{0x08, 0x04, 0x10, magic, 0x1A, 0x02, 0x08, result}
+		client.HandleNotification(ble.Right, protocol.BuildPacket(1, protocol.EvenHubServiceID, 0, ack))
+	}
+
+	icon := StatusIcon{ID: 2, Name: "globe", Width: 128, Height: 128, BMP: make([]byte, 8310)}
+	if err := client.sendNativeIcon(t.Context(), icon, false); err != nil {
+		t.Fatalf("sendNativeIcon() error = %v", err)
+	}
+	if messageCount != 3 {
+		t.Fatalf("image fragment count = %d, want 3", messageCount)
+	}
 }
 
 func TestShowTextPrimesAndRebuildsNativePage(t *testing.T) {
